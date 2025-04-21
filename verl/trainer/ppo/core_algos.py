@@ -194,6 +194,31 @@ def compute_reinforce_plus_plus_baseline_outcome_advantage(token_level_rewards: 
     return scores, scores
 
 
+def compute_short_correct_advantage(token_level_rewards: torch.Tensor,
+                                    response_mask: torch.Tensor,
+                                    index: np.ndarray):
+    """
+    Non-normalized group-based relative advantage:
+    A_i = R(q, o_i) - max_j R(q, o_j)
+    """
+    scores = token_level_rewards.sum(dim=-1)  # scalar reward
+
+    id2score = defaultdict(list)
+    id2max = {}
+
+    with torch.no_grad():
+        for i in range(scores.shape[0]):
+            id2score[index[i]].append(scores[i])
+        for idx in id2score:
+            id2max[idx] = torch.max(torch.stack(id2score[idx]))
+        for i in range(scores.shape[0]):
+            scores[i] = scores[i] - id2max[index[i]]
+
+        scores = scores.unsqueeze(-1) * response_mask
+
+    return scores, scores
+
+
 def compute_rloo_outcome_advantage(token_level_rewards: torch.Tensor,
                                    response_mask: torch.Tensor,
                                    index: np.ndarray,
@@ -263,7 +288,6 @@ def compute_reinforce_plus_plus_outcome_advantage(token_level_rewards: torch.Ten
         for t in reversed(range(token_level_rewards.shape[1])):
             running_return = token_level_rewards[:, t] + gamma * running_return
             returns[:, t] = running_return
-            # Reset after EOS
             running_return = running_return * response_mask[:, t]
 
         advantages = verl_F.masked_whiten(returns, response_mask)
@@ -342,6 +366,7 @@ def compute_policy_loss(old_log_prob,
                         cliprange_low=None,
                         cliprange_high=None,
                         clip_ratio_c=3.0,
+                        loss_strategy="default",
                         loss_agg_mode="token-mean"):
     """Adapted from https://github.com/huggingface/trl/blob/main/trl/trainer/ppo_trainer.py#L1122
     Args:
@@ -375,6 +400,48 @@ def compute_policy_loss(old_log_prob,
             the fraction of policy gradient loss being clipped when the advantage is negative
     """
     assert clip_ratio_c > 1.0, f"The lower bound of the clip_ratio_c for dual-clip PPO should be greater than 1.0, but get the value: {clip_ratio_c}."
+    
+    if loss_strategy == "short_correct_target":
+        negative_approx_kl = log_prob - old_log_prob
+        ratio = torch.exp(negative_approx_kl)
+        ppo_kl = verl_F.masked_mean(-torch.log(ratio), response_mask)  
+
+        if cliprange_low is None or cliprange_high is None:
+            assert cliprange is not None, "cliprange must be set for short_correct_target"
+            cliprange_low = cliprange
+            cliprange_high = cliprange
+        
+        logging.info(f"advantages {length.shape}")
+
+        pg_losses1 = -advantages * ratio
+        pg_losses2 = -advantages * torch.clamp(ratio, 1 - cliprange, 1 + cliprange)
+        clip_pg_losses1 = torch.maximum(pg_losses1,
+                                    pg_losses2)
+
+        pg_clipfrac = verl_F.masked_mean(torch.gt(pg_losses2, pg_losses1).float(), response_mask)
+        pg_losses3 = -advantages * clip_ratio_c
+        clip_pg_losses2 = torch.min(pg_losses3, clip_pg_losses1)
+        pg_clipfrac_lower = verl_F.masked_mean(
+        torch.gt(clip_pg_losses1, pg_losses3) * (advantages < 0).float(), response_mask)
+        pg_losses = torch.where(advantages < 0, clip_pg_losses2, clip_pg_losses1)
+        
+        eps = 1e-8  
+        length = response_mask.sum(dim=-1, keepdim=True).float() 
+        logging.info(f"length {length.shape}")
+        direction = advantages / (advantages.abs() + eps) 
+        logging.info(f"direction {length.shape}")
+        length_penalty = (1.0 / length) ** direction  
+
+        weighted_pg_losses = pg_losses * length_penalty
+
+        pg_loss = agg_loss(weighted_pg_losses, response_mask, "seq-mean-token-sum")
+
+        pg_clipfrac = torch.tensor(0.0)
+        pg_clipfrac_lower = torch.tensor(0.0)
+
+        return pg_loss, pg_clipfrac, ppo_kl, pg_clipfrac_lower
+
+    assert clip_ratio_c > 1.0, f"The lower bound of the clip_ratio_c for dual-clip PPO should be greater than 1.0, but get the value: {clip_ratio_c}."
 
     negative_approx_kl = log_prob - old_log_prob
     ratio = torch.exp(negative_approx_kl)
@@ -386,9 +453,9 @@ def compute_policy_loss(old_log_prob,
     if cliprange_high is None:
         cliprange_high = cliprange
     pg_losses2 = -advantages * torch.clamp(ratio, 1 - cliprange_low,
-                                           1 + cliprange_high)  # - clip(ratio, 1-cliprange, 1+cliprange) * A
+                                           1 + cliprange_high)  
     clip_pg_losses1 = torch.maximum(pg_losses1,
-                                    pg_losses2)  # max(-ratio * A, -clip(ratio, 1-cliprange, 1+cliprange) * A)
+                                    pg_losses2) 
     pg_clipfrac = verl_F.masked_mean(torch.gt(pg_losses2, pg_losses1).float(), response_mask)
 
     pg_losses3 = -advantages * clip_ratio_c

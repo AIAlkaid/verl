@@ -38,7 +38,7 @@ if __name__ == '__main__':
 
     args = parser.parse_args()
 
-    data_source = 'openai/gsm8k'
+    data_source = '/root/autodl-tmp/gsm8k'
 
     dataset = datasets.load_dataset(data_source, 'main')
 
@@ -58,7 +58,7 @@ if __name__ == '__main__':
             answer_raw = example.pop('answer')
             solution = extract_solution(answer_raw)
             data = {
-                "data_source": data_source,
+                "data_source": "openai/gsm8k",
                 "prompt": [{
                     "role": "user",
                     "content": question,

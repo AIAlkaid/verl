@@ -23,6 +23,7 @@ from collections import Counter, defaultdict
 from functools import partial
 
 
+
 def reduce_metrics(metrics: Dict[str, List[Any]]) -> Dict[str, Any]:
     for key, val in metrics.items():
         metrics[key] = np.mean(val)
@@ -201,7 +202,6 @@ def calc_maj_val(data: list[dict[str, Any]], vote_key: str, val_key: str) -> flo
 
     return maj_val
 
-
 def process_validation_metrics(data_sources: list[str],
                                sample_inputs: list[str],
                                infos_dict: dict[str, list[Any]],
@@ -252,15 +252,7 @@ def process_validation_metrics(data_sources: list[str],
                     metric[f"best@{n}/mean"], metric[f"best@{n}/std"] = bon_mean, bon_std
                     metric[f"worst@{n}/mean"], metric[f"worst@{n}/std"] = won_mean, won_std
                     # Majority voting
-                    if var2vals.get("pred", None) is not None:
-                        vote_data = [{"val": val, "pred": pred} for val, pred in zip(var_vals, var2vals["pred"])]
-                        [(maj_n_mean, maj_n_std)
-                        ] = bootstrap_metric(data=vote_data,
-                                             subset_size=n,
-                                             reduce_fns=[partial(calc_maj_val, vote_key="pred", val_key="val")],
-                                             seed=seed)
-                        metric[f"maj@{n}/mean"], metric[f"maj@{n}/std"] = maj_n_mean, maj_n_std
-
+                    
                 data_src2prompt2var2metric[data_source][prompt][var_name] = metric
 
     # Aggregate metrics across prompts
